@@ -139,7 +139,19 @@ def contains_main(filepath):
         pass
     return False
 
-def build_sactv(sactv_dir, output_dir, sactv_groups=None):
+def detect_core():
+    """'new' if Bender.yml pulls openhwgroup/cva6 (main branch: HPDcache, Zicbom),
+    'original' for the pulp-platform/cva6 shipped with Cheshire (original-core)."""
+    try:
+        with open(os.path.join(WORKSPACE_ROOT, "Bender.yml")) as f:
+            for line in f:
+                if line.strip().startswith("cva6:"):
+                    return "new" if "openhwgroup/cva6" in line else "original"
+    except OSError:
+        pass
+    return "original"
+
+def build_sactv(sactv_dir, output_dir, sactv_groups=None, sactv_target="CHESHIRE", sactv_runs=30):
     print("\n--- Running Special Build Pipeline for SACTV ---")
     if sactv_groups is not None:
         print(f"Targeting SACTV group(s): {sactv_groups}")
@@ -153,23 +165,27 @@ def build_sactv(sactv_dir, output_dir, sactv_groups=None):
     except subprocess.CalledProcessError as e:
         print("  -> warning: make clean failed.")
 
-    # 2. Run make benchmark TARGET=CHESHIRE
-    print("Running: make benchmark TARGET=CHESHIRE ...")
+    # 2. Run make benchmark TARGET=<target> (CHESHIRE: L1 only, CHESHIRE_LLC: LLC as L2)
+    print(f"Running: make benchmark TARGET={sactv_target} RUNS={sactv_runs} ...")
     try:
-        subprocess.run(["make", "benchmark", "TARGET=CHESHIRE"], cwd=sactv_dir, check=True)
+        subprocess.run(["make", "benchmark", f"TARGET={sactv_target}", f"RUNS={sactv_runs}"],
+                       cwd=sactv_dir, check=True)
         print("  -> make benchmark completed successfully.")
     except subprocess.CalledProcessError as e:
         print("  -> FAILED to run make benchmark.")
         return
 
-    # 2.5 Compile eviction_histogram and timing_histogram
-    print("Compiling eviction_histogram and timing_histogram for CHESHIRE...")
+    # 2.5 Compile eviction_histogram and timing_histogram. Both hard-require an
+    # L2, so they always describe the LLC as one (the *_LLC board); when the LLC
+    # is bypassed their "L2" rows show DDR4 timings.
+    hist_board = "CHESHIRE_HPDC_LLC" if "HPDC" in sactv_target else "CHESHIRE_LLC"
+    print(f"Compiling eviction_histogram and timing_histogram for {hist_board}...")
     try:
         cmd_evict = [
             COMPILER_PATH,
             "-Iinclude/",
             "-O0", "-DON_MULTIPLE_LINES=1", "-DMMAP_ARRAY",
-            "-DBOARD=CHESHIRE",
+            f"-DBOARD={hist_board}",
             "src/evict.c", "src/eviction_evaluation.c",
             "-o", os.path.join(sactv_dir, "eviction_histogram")
         ]
@@ -179,7 +195,7 @@ def build_sactv(sactv_dir, output_dir, sactv_groups=None):
             COMPILER_PATH,
             "-Iinclude/",
             "-O0", "-DON_MULTIPLE_LINES=1", "-DMMAP_ARRAY",
-            "-DBOARD=CHESHIRE",
+            f"-DBOARD={hist_board}",
             "src/evict.c", "src/timing_histogram.c",
             "-o", os.path.join(sactv_dir, "timing_histogram")
         ]
@@ -268,9 +284,24 @@ def compile_poc():
         sys.exit(1)
 
     parser = argparse.ArgumentParser(description="Compile Security PoCs for Cheshire")
+    parser.add_argument("--sactv-target", choices=["CHESHIRE", "CHESHIRE_LLC"], default="CHESHIRE",
+                        help="SACTV board symbol: CHESHIRE (LLC bypassed, default) or CHESHIRE_LLC "
+                             "(LLC switched to cache mode at the U-Boot prompt). With --core new it "
+                             "becomes CHESHIRE_HPDC / CHESHIRE_HPDC_LLC")
+    parser.add_argument("--core", choices=["auto", "original", "new"], default="auto",
+                        help="original: std WB dcache, no flush instruction (flush() = fence, SACTV "
+                             "flush cases skipped). new: HPDcache + Zicbom (flush() = cbo.flush, "
+                             "real fences). auto (default) reads the cva6 entry of Bender.yml")
+    parser.add_argument("--sactv-runs", type=int, default=30,
+                        help="SACTV runs per binary (EACH_RUN, 5 tests each per candidate; default 30 as in the paper)")
     parser.add_argument("--sactv-group", type=str, default=None,
                         help="Comma-separated list of SACTV group prefixes to copy (e.g. '00' or '00,01'). Defaults to deploying all if not specified.")
     args = parser.parse_args()
+    core = detect_core() if args.core == "auto" else args.core
+    sactv_target = args.sactv_target
+    if core == "new":
+        sactv_target = {"CHESHIRE": "CHESHIRE_HPDC", "CHESHIRE_LLC": "CHESHIRE_HPDC_LLC"}[sactv_target]
+    print(f"Core: {core} (SACTV board {sactv_target})")
 
     sactv_groups = None
     if args.sactv_group is not None:
@@ -317,7 +348,7 @@ def compile_poc():
             if sactv_groups and "none" in [g.lower() for g in sactv_groups]:
                 print("Skipping SACTV build as requested.")
             else:
-                build_sactv(submodule_dir, output_dir, sactv_groups)
+                build_sactv(submodule_dir, output_dir, sactv_groups, sactv_target, args.sactv_runs)
             continue
 
         # Check and compile MbedTLS if present in this submodule
@@ -385,7 +416,12 @@ def compile_poc():
                     f"-I{root}",
                 ]
                 if submodule == "A_security_RISC":
-                    cmd.append("-DU74")
+                    # U74 selects the generic RISC-V flush()/iflush() in rlibsc.h;
+                    # CVA6 selects the Cheshire-specific variants where a test has one;
+                    # ZICBOM (new core) overrides flush() with cbo.flush.
+                    cmd.extend(["-DU74", "-DCVA6"])
+                    if core == "new":
+                        cmd.append("-DZICBOM")
 
                 if "mbedtls-key-leak" in root:
                     cmd.extend([
@@ -425,6 +461,15 @@ def compile_poc():
                 os.remove(f)
             except Exception as e:
                 pass
+
+    # Buildroot copies the rootfs overlay into output/target but never deletes
+    # from there, so binaries removed from the overlay (e.g. a previous SACTV
+    # group) would still end up in the image. The overlay is copied again by
+    # `make images`.
+    for submodule in submodules:
+        stale_dir = os.path.join(cva6_sdk_dir, "buildroot/output/target/usr/bin", submodule)
+        if os.path.isdir(stale_dir):
+            shutil.rmtree(stale_dir)
 
     print("Packaging updated Linux image...")
     try:

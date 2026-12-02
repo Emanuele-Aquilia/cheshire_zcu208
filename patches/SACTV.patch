@@ -1,14 +1,283 @@
 diff --git a/Makefile b/Makefile
-index 78e9644..81fd1b0 100644
+index 78e9644..719f513 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1,5 +1,5 @@
+@@ -1,11 +1,15 @@
  GCC=gcc
 -CROSS_GCC=riscv64-unknown-linux-gnu-gcc
 +CROSS_GCC=/home/emanuele/Desktop/cheshire_zcu208/sw/deps/cva6-sdk/buildroot/output/host/bin/riscv64-buildroot-linux-gnu-gcc
  CFLAGS=-O0 -DON_MULTIPLE_LINES=1 -DMMAP_ARRAY
  #CFLAGS=-O0
  INCLUDE=-Iinclude/
+ EVICT_SRC=src/evict.c src/eviction_evaluation.c
+ HIST_SRC=src/evict.c src/timing_histogram.c
+ BENCH_SRC=src/generate_compilation_commands.c
++# runs per binary, tests per run, histogram size (make benchmark RUNS=100 ...)
++RUNS ?= 30
++NUM_TEST ?= 10
++MAX_CYCLE ?= 8000
+ 
+ 
+ evict:
+@@ -63,8 +67,8 @@ benchmark:
+ 	$(GCC) $(INCLUDE) $(CFLAGS) $(BENCH_SRC) -DBOARD=$(TARGET) -o generate_compilation_commands_$(TARGET)
+ 	#./generate_compilation_commands_$(TARGET) -m $(TARGET)
+ 	# for cross-platform, uncomment:
+-	./generate_compilation_commands_$(TARGET) -m $(TARGET) -g $(CROSS_GCC)
+-	sh benchmark_scripts/$(TARGET)_EachRun30_NumTest10_MaxCycle8000.sh
++	./generate_compilation_commands_$(TARGET) -m $(TARGET) -g $(CROSS_GCC) -r $(RUNS) -n $(NUM_TEST) -c $(MAX_CYCLE)
++	sh benchmark_scripts/$(TARGET)_EachRun$(RUNS)_NumTest$(NUM_TEST)_MaxCycle$(MAX_CYCLE).sh
+ 
+ clean:
+ 	rm -Rf benchmark_output/*/
+diff --git a/include/asm_functions.h b/include/asm_functions.h
+index a417ddd..405d842 100644
+--- a/include/asm_functions.h
++++ b/include/asm_functions.h
+@@ -25,6 +25,23 @@
+ 
+ #include <stdint.h>
+ 
++#include "board.h"
++
++/*
++ * Fences used to serialize memory operations. A board whose fence flushes the
++ * data cache (e.g. CVA6 with the std WB dcache) defines FENCE_FLUSHES_DCACHE,
++ * which turns them into no-ops so that they don't destroy the cache state.
++ */
++#ifdef FENCE_FLUSHES_DCACHE
++#define FENCE_R_RW  ""
++#define FENCE_RW_RW ""
++#define FENCE_W_W   ""
++#else
++#define FENCE_R_RW  "fence r, rw \n"
++#define FENCE_RW_RW "fence rw, rw \n"
++#define FENCE_W_W   "fence w, w \n"
++#endif // FENCE_FLUSHES_DCACHE
++
+ #ifndef ON_MULTIPLE_LINES
+ #define ON_MULTIPLE_LINES 0
+ #endif // !ON_MULTIPLE_LINES
+@@ -34,7 +51,7 @@ __attribute__((always_inline))
+ static inline void fence_rwrw()
+ {
+     asm __volatile__(
+-        "fence rw, rw \n"// mfence
++        FENCE_RW_RW      // mfence
+     );
+ }
+ 
+@@ -42,7 +59,7 @@ __attribute__((always_inline))
+ static inline void fence_rrw()
+ {
+     asm __volatile__(
+-        "fence r, rw \n"// lfence
++        FENCE_R_RW      // lfence
+     );
+ }
+ 
+@@ -50,7 +67,7 @@ __attribute__((always_inline))
+ static inline void fence_ww()
+ {
+     asm __volatile__(
+-        "fence w, w \n"// sfence
++        FENCE_W_W      // sfence
+     );
+ }
+ 
+@@ -71,26 +88,26 @@ static inline uint64_t mread_timing(char* char_ptr)
+ {
+     uint64_t time = 0;
+     asm __volatile__ (          // previously:
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "rdcycle t1          \n"//   rdtsc -> store inside eax
+                                 //   movl %%eax, %%esi
+         "ld t0,   0(%[c])    \n"//   movq (%%rcx),   %%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+ #if ON_MULTIPLE_LINES
+         "ld t0,  64(%[c])    \n"//   movq 64(%%rcx), %%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 448(%[c])    \n"//   movq 448(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 256(%[c])    \n"//   movq 256(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 384(%[c])    \n"//   movq 384(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 320(%[c])    \n"//   movq 320(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 192(%[c])    \n"//   movq 192(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0, 128(%[c])    \n"//   movq 128(%%rcx),%%rax
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+ #endif // ON_MULTIPLE_LINES
+         "rdcycle t2          \n"//   rdtsc -> store inside eax
+         "sub %[t], t2, t1    \n"//   subl %%esi, %%eax
+@@ -105,24 +122,24 @@ __attribute__((always_inline))
+ static inline void mread_mfenced(char* char_ptr)
+ {
+     asm __volatile__ (          // previously:
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0,   0(%[c])    \n"//   movq (%%rcx),   %%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+ #if ON_MULTIPLE_LINES
+         "ld t0,  64(%[c])    \n"//   movq 64(%%rcx), %%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 448(%[c])    \n"//   movq 448(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 256(%[c])    \n"//   movq 256(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 384(%[c])    \n"//   movq 384(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 320(%[c])    \n"//   movq 320(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 192(%[c])    \n"//   movq 192(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+         "ld t0, 128(%[c])    \n"//   movq 128(%%rcx),%%rax
+-        "fence rw, rw         \n"//   mfence
++        FENCE_RW_RW              //   mfence
+ #endif // ON_MULTIPLE_LINES
+         :
+         : [c] "r" (char_ptr)    //: "c" (char_ptr)
+@@ -134,7 +151,7 @@ __attribute__((always_inline))
+ static inline void mread(char* char_ptr)
+ {
+     asm __volatile__ (          // previously:
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         "ld t0,   0(%[c])    \n"//   movq (%%rcx),   %%rax
+ #if ON_MULTIPLE_LINES
+         "ld t0,  64(%[c])    \n"//   movq 64(%%rcx), %%rax
+@@ -145,7 +162,7 @@ static inline void mread(char* char_ptr)
+         "ld t0, 192(%[c])    \n"//   movq 192(%%rcx),%%rax
+         "ld t0, 128(%[c])    \n"//   movq 128(%%rcx),%%rax
+ #endif // ON_MULTIPLE_LINES
+-        "fence r, rw         \n"//   lfence
++        FENCE_R_RW              //   lfence
+         :
+         : [c] "r" (char_ptr)    //: "c" (char_ptr)
+         : "t0", "memory"        //: "%esi", "%edx"
+@@ -158,26 +175,26 @@ static inline uint64_t mwrite_timing(char* char_ptr)
+ {
+     uint64_t time = 0;
+     asm __volatile__ (      // previously using mfence
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "rdcycle t1         \n" //   rdtsc -> store inside eax
+                                 //   movl %%eax, %%esi
+         "sd %[c],    0(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+ #if ON_MULTIPLE_LINES
+         "sd %[c],   64(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  448(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  256(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  384(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  320(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  192(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  128(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+ #endif // ON_MULTIPLE_LINES
+         "rdcycle t2         \n" //   rdtsc -> store inside eax
+         "sub %[t], t2, t1   \n" //   subl %%esi, %%eax
+@@ -192,24 +209,24 @@ __attribute__((always_inline))
+ static inline uint64_t mwrite_mfenced(char* char_ptr)
+ {
+     asm __volatile__ (      // previously using mfence
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],    0(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+ #if ON_MULTIPLE_LINES
+         "sd %[c],   64(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  448(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  256(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  384(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  320(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  192(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+         "sd %[c],  128(%[c])    \n"
+-        "fence rw, rw           \n"
++        FENCE_RW_RW                
+ #endif // ON_MULTIPLE_LINES
+         :
+         : [c] "r" (char_ptr)    //: "c" (start[0])
+@@ -221,25 +238,25 @@ __attribute__((always_inline))
+ static inline void mwrite_dirty(char* char_ptr)
+ {
+     asm __volatile__ (          // previously using sfence
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],     (%[c])    \n"
+ #if ON_MULTIPLE_LINES
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],   64(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  448(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  256(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  384(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  320(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  192(%[c])    \n"
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         "sd %[c],  128(%[c])    \n"
+ #endif // ON_MULTIPLE_LINES
+-        "fence w, w             \n"
++        FENCE_W_W                  
+         :
+         : [c] "r" (char_ptr)
+         : "memory"
 diff --git a/include/benchmark.h b/include/benchmark.h
 index f55f3e6..b447298 100644
 --- a/include/benchmark.h
@@ -32,28 +301,38 @@ index f55f3e6..b447298 100644
              UNROLL_TIMING_MOP(moperation, start, L1_S, tar_block, 0, t, L1_ASSOC) \
              UNROLL_TIMING_MOP(moperation, start, 2*L1_S, tar_block, 0, t, 2*L1_ASSOC) \
 diff --git a/include/board.h b/include/board.h
-index 8f9fa28..d8e4067 100644
+index 8f9fa28..279a2ff 100644
 --- a/include/board.h
 +++ b/include/board.h
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,10 @@
  #define BOARD_BV_FIRE       3
  #define BOARD_PIONEER       4
  #define BOARD_ESP32_C6      5
 +#define BOARD_CHESHIRE      6
++#define BOARD_CHESHIRE_LLC  7 // Cheshire with the LLC switched to cache mode
++#define BOARD_CHESHIRE_HPDC 8 // Cheshire, new CVA6 core (HPDcache, Zicbom)
++#define BOARD_CHESHIRE_HPDC_LLC 9 // new core + LLC in cache mode
  
  #ifndef BOARD
      #error "No board defined. Use '-DBOARD=...' to define it."
-@@ -46,6 +47,9 @@
+@@ -46,6 +50,16 @@
  #elif TARGET(BOARD) == BOARD_BV_FIRE
  #include "boards/bv_fire.h"
  
-+#elif TARGET(BOARD) == BOARD_CHESHIRE
++#elif TARGET(BOARD) == BOARD_CHESHIRE || TARGET(BOARD) == BOARD_CHESHIRE_LLC \
++   || TARGET(BOARD) == BOARD_CHESHIRE_HPDC || TARGET(BOARD) == BOARD_CHESHIRE_HPDC_LLC
++#if TARGET(BOARD) == BOARD_CHESHIRE_LLC || TARGET(BOARD) == BOARD_CHESHIRE_HPDC_LLC
++#define CHESHIRE_LLC
++#endif
++#if TARGET(BOARD) == BOARD_CHESHIRE_HPDC || TARGET(BOARD) == BOARD_CHESHIRE_HPDC_LLC
++#define CVA6_HPDCACHE // not CHESHIRE_HPDC: that token is the board name
++#endif
 +#include "boards/cheshire.h"
 +
  #elif TARGET(BOARD) == BOARD_ESP32_C6
      //#define NO_L2_CACHE
      //#define SINGLE_CORE
-@@ -64,18 +68,36 @@
+@@ -64,18 +78,36 @@
  #define CACHE_LINE 0x40 // 64B cache block
  #endif
  
@@ -93,7 +372,7 @@ index 8f9fa28..d8e4067 100644
  #endif
  
  #ifdef NO_L2_CACHE
-@@ -103,12 +125,12 @@
+@@ -103,12 +135,12 @@
  #define L2_TOTAL_WAYS   L2_CACHE_SETS*L2_ASSOC
  #endif /* ifndef NO_L2_CACHE */
  
@@ -109,8 +388,103 @@ index 8f9fa28..d8e4067 100644
  #endif /* ifndef NO_L3_CACHE */
  
  
+diff --git a/include/boards/cheshire.h b/include/boards/cheshire.h
+new file mode 100644
+index 0000000..426f5c1
+--- /dev/null
++++ b/include/boards/cheshire.h
+@@ -0,0 +1,89 @@
++/*
++* This file defines the Cheshire (CVA6) SoC board macros for SACTV
++*
++* Copyright (C) 2026 Emanuele Aquilia <s337181@studenti.polito.it>
++*
++*/
++
++#ifndef __CHESHIRE_BOARD_H
++#define __CHESHIRE_BOARD_H
++
++#include <stddef.h>
++
++/* CONSTANTS */
++
++/* Board-specific constants */
++#define CACHE_LINE      64 // 64B cache block
++#define L1_CACHE_LINE   16 // 16B cache block for L1 D-Cache
++#define L2_CACHE_LINE   64 // 64B cache block for L2 LLC
++
++#define L1_CACHE_SIZE   32*1024 // 32 KiB L1 D-Cache
++#define L1_ASSOC        8       // 8-way associative
++
++/*
++ * The axi_llc is all-SPM (bypassed) under the default boot, so the hierarchy
++ * is L1 + DDR4. Build with -DCHESHIRE_LLC when the LLC was switched to cache
++ * mode at the U-Boot prompt (CFG_SPM = 0, COMMIT = 1).
++ */
++#ifdef CHESHIRE_LLC
++#define L2_CACHE_SIZE   128*1024 // 128 KiB LLC (Last Level Cache)
++#define L2_ASSOC        8        // 8-way associative
++#else
++#define NO_L2_CACHE
++#endif
++
++#define NO_L3_CACHE
++#define SINGLE_CORE
++
++#ifndef CVA6_HPDCACHE
++/*
++ * Original core: CVA6 pulp-v2.0.0, std WB dcache, no Zicbom -> no flush.
++ * It decodes every fence variant as a full dcache write-back + invalidate,
++ * so the fences used for serialization in asm_functions.h become no-ops.
++ * CVA6 is in-order and rdcycle commits after the preceding load has
++ * returned, so no fence is needed around timings.
++ */
++#define NO_FLUSH
++#define FENCE_FLUSHES_DCACHE
++#else
++/*
++ * New core (boards CHESHIRE_HPDC[_LLC]): CVA6 master with the write-through HPDcache and
++ * Zicbom. A fence only writes back (DcacheInvalidateOnFlush = 0, nothing is
++ * dirty in a WT cache), so the fences stay. cbo.flush is usable from U-mode
++ * (menvcfg/senvcfg reset to CBIE_INVAL/CBCFE=1, untouched by OpenSBI/Linux).
++ */
++#endif
++
++/* Eviction strategy parameters */
++#define L1_C 4
++#define L1_S L1_ASSOC+2
++#define L1_D L1_S-1
++#define L1_L 1
++
++#define L2_C 4
++#define L2_S L2_ASSOC+2
++#define L2_D L2_S-1
++#define L2_L 1
++
++/* CPU definitions (single core, so everything is core 0) */
++#define LOCAL_CPU1  0
++#define LOCAL_CPU2  0
++#define REMOTE_CPU1 0
++#define REMOTE_CPU2 0
++#define REST_CPU    0
++
++/* Board-specific inline instructions */
++__attribute__((always_inline))
++static inline void flush(size_t char_ptr)
++{
++#ifdef CVA6_HPDCACHE
++    // cbo.flush 0(char_ptr): write back + invalidate the line in every level.
++    // Encoded with .insn because Binutils 2.36 doesn't know Zicbom.
++    asm volatile(".insn i 0x0F, 2, x0, 2(%0)" : : "r"(char_ptr) : "memory");
++#else
++    // NO_FLUSH is defined, so standard flush instruction is bypassed.
++    (void)char_ptr;
++#endif
++}
++
++#endif // !__CHESHIRE_BOARD_H
 diff --git a/scripts/run_benchmark.sh b/scripts/run_benchmark.sh
-index 2270306..3e9ce88 100755
+index 2270306..75bd657 100755
 --- a/scripts/run_benchmark.sh
 +++ b/scripts/run_benchmark.sh
 @@ -1,4 +1,4 @@
@@ -119,14 +493,70 @@ index 2270306..3e9ce88 100755
  
  #
  # This file run each benchmark code and output results
-@@ -31,28 +31,10 @@ i=0
- for file in `find . -name '*AccOne*AccTwo*AccThr*' | grep $target_name | sed 's_./__' | sort -n`
+@@ -22,38 +22,67 @@
+ #
+ #
+ 
+-set -e
++usage() {
++  cat <<EOF
++Usage: $0 [-l] target_name output_name [prefix ...]
++  target_name  board symbol, binaries are in benchmark_output/<target_name>/
++  output_name  results are appended to benchmark_output/<output_name>.output(.res)
++  prefix       only run the binaries whose name starts with one of the prefixes:
++                 04                                whole vulnerability 04
++                 04_AccOne1                        its cases with a write in step 1
++                 04_AccOne1_AccTwo0_AccThr0_Aff0   one case (normal + _plain run)
++               default: every binary
++  -l           only list the selected binaries
++The new result lines of each binary are printed as soon as it finishes, so an
++interrupted run keeps everything done so far in the UART log.
++EOF
++}
++
++list_only=0
++while getopts "lh" opt; do
++  case $opt in
++    l) list_only=1 ;;
++    *) usage; exit 1 ;;
++  esac
++done
++shift $((OPTIND - 1))
++[ $# -lt 2 ] && { usage; exit 1; }
+ 
+ target_name=$1
+ output_name=$2
++shift 2
++
++# binaries and results are relative to the folder holding scripts/
++cd "$(dirname "$0")/.." || exit 1
+ 
++files=$(find benchmark_output/$target_name -maxdepth 1 -type f -name '*AccOne*AccTwo*AccThr*' \
++        | sed 's_.*/__' | sort -n)
++if [ $# -gt 0 ]; then
++  files=$(echo "$files" | grep -E "^($(echo "$*" | sed 's/ /|/g'))")
++fi
++total=$(echo "$files" | grep -c .)
++if [ "$total" -eq 0 ]; then
++  echo "No binary in benchmark_output/$target_name matches: $*"
++  exit 1
++fi
++
++if [ $list_only -eq 1 ]; then
++  echo "$files" | nl
++  exit 0
++fi
++
++output=benchmark_output/$output_name.output
+ i=0
+-for file in `find . -name '*AccOne*AccTwo*AccThr*' | grep $target_name | sed 's_./__' | sort -n`
++start=$(date +%s)
++for filename in $files
  do
-   echo "i is $i"
+-  echo "i is $i"
 -  let i=$i+1
-+  i=$((i + 1))
-   filename=$(echo "$file" | sed 's_.*/__')
-   echo "Executing: file $filename"
+-  filename=$(echo "$file" | sed 's_.*/__')
+-  echo "Executing: file $filename"
 -  ./${file} ./benchmark_output/$output_name > /dev/null &
 -
 -  ps
@@ -146,12 +576,21 @@ index 2270306..3e9ce88 100755
 -  echo $pid
 -  echo "Before finishing ${filename}"
 -  while ps -ef | grep ${file} | grep -v grep > /dev/null; do sleep 0.5; done
-+  ./${file} ./benchmark_output/$output_name > /dev/null
-   echo "Finished ${filename}"
- 
+-  echo "Finished ${filename}"
+-
++  i=$((i + 1))
++  before=$(cat "$output" 2>/dev/null | wc -l)
++  t0=$(date +%s)
++  echo "[$i/$total] Executing: file $filename"
++  ./benchmark_output/$target_name/$filename ./benchmark_output/$output_name > /dev/null
++  rc=$?
++  echo "[$i/$total] Finished ${filename} in $(( $(date +%s) - t0 )) s (exit $rc)"
++  sed -n "$((before + 1)),\$p" "$output"
  done
+-echo "Finished"
++echo "Finished $total binaries in $(( $(date +%s) - start )) s"
 diff --git a/src/generate_compilation_commands.c b/src/generate_compilation_commands.c
-index c079ae8..d9a2cdc 100644
+index c079ae8..59ee207 100644
 --- a/src/generate_compilation_commands.c
 +++ b/src/generate_compilation_commands.c
 @@ -174,9 +174,14 @@ int main(int argc, char const *argv[])
@@ -159,7 +598,7 @@ index c079ae8..d9a2cdc 100644
      char* plain[10];
  
 +    char static_flag[16] = "";
-+    if (strcmp(attack_machine, "CHESHIRE") == 0) {
++    if (strncmp(attack_machine, "CHESHIRE", 8) == 0) { // CHESHIRE, CHESHIRE_LLC
 +        strcpy(static_flag, "-static ");
 +    }
 +
@@ -333,63 +772,3 @@ index 9c00e0b..91cbd1d 100644
      if (sched_setaffinity(getpid(), sizeof(cpu_set_t), &mycpuset) == -1)
      {
          perror("sched_setaffinity");
-diff --git a/include/boards/cheshire.h b/include/boards/cheshire.h
-new file mode 100644
-index 0000000..823ba89
---- /dev/null
-+++ b/include/boards/cheshire.h
-@@ -0,0 +1,54 @@
-+/*
-+* This file defines the Cheshire (CVA6) SoC board macros for SACTV
-+*
-+* Copyright (C) 2026 Emanuele Aquilia <s337181@studenti.polito.it>
-+*
-+*/
-+
-+#ifndef __CHESHIRE_BOARD_H
-+#define __CHESHIRE_BOARD_H
-+
-+/* CONSTANTS */
-+
-+/* Board-specific constants */
-+#define CACHE_LINE      64 // 64B cache block
-+#define L1_CACHE_LINE   16 // 16B cache block for L1 D-Cache
-+#define L2_CACHE_LINE   64 // 64B cache block for L2 LLC
-+
-+#define L1_CACHE_SIZE   32*1024 // 32 KiB L1 D-Cache
-+#define L1_ASSOC        8       // 8-way associative
-+
-+#define L2_CACHE_SIZE   128*1024 // 128 KiB LLC (Last Level Cache)
-+#define L2_ASSOC        8        // 8-way associative
-+
-+#define NO_L3_CACHE
-+#define NO_FLUSH
-+#define SINGLE_CORE
-+
-+/* Eviction strategy parameters */
-+#define L1_C 4
-+#define L1_S L1_ASSOC+2
-+#define L1_D L1_S-1
-+#define L1_L 1
-+
-+#define L2_C 4
-+#define L2_S L2_ASSOC+2
-+#define L2_D L2_S-1
-+#define L2_L 1
-+
-+/* CPU definitions (single core, so everything is core 0) */
-+#define LOCAL_CPU1  0
-+#define LOCAL_CPU2  0
-+#define REMOTE_CPU1 0
-+#define REMOTE_CPU2 0
-+#define REST_CPU    0
-+
-+/* Board-specific inline instructions */
-+__attribute__((always_inline))
-+static inline void flush(size_t char_ptr)
-+{
-+    // NO_FLUSH is defined, so standard flush instruction is bypassed.
-+    (void)char_ptr;
-+}
-+
-+#endif // !__CHESHIRE_BOARD_H

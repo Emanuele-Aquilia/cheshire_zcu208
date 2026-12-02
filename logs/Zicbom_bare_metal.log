@@ -1,0 +1,37 @@
+
+--- RISC-V Extension Discovery (Thesis Suite) ---
+Testing Zicbom (clean) on DRAM...
+Zicbom (clean) : [  OK   ] SUPPORTED!
+Testing Zicbom (flush) on DRAM...
+Zicbom (flush) : [  OK   ] SUPPORTED!
+Testing Zicboz (zero) on DRAM...
+Zicboz (zero)  : [TRAPPED] Not Supported
+Testing Zicbop (prefetch) on DRAM...
+Zicbop (read)  : [  OK   ] SUPPORTED!
+Testing Zbc (clmul)...
+Zbc (clmul)    : [  OK   ] SUPPORTED!
+
+--- Zicbom timing check (cycles per load, 100 rounds) ---
+probe address: 0x0000000080011000
+warm load                min=4 avg=4 max=28 hits=99/100  (expected: HIT, baseline)
+    rounds: 28 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+after 64 KiB sweep       min=2 avg=18 max=46 hits=54/100  (expected: MISS, reference)
+    rounds: 30 11 11 30 30 30 11 9 11 30 30 4 30 9 9 10 4 11 30 11 11 28 30 4 9 30 30 11 16 2 23 11 11 30 10 9 11 30 30 30 11 4 4 9 30 30 28 9 30 9 9 9 30 11 30 4 10 10 11 28 9 30 28 30 30 11 30 2 4 11 30 30 11 30 2 30 11 4 9 2 10 30 30 30 30 30 11 4 11 30 46 30 30 2 11 10 19 30 30 9
+cbo.flush                min=30 avg=37 max=57 hits=0/100  (expected: MISS)
+    rounds: 30 38 37 37 37 37 37 57 37 37 37 37 37 37 37 38 37 37 37 37 37 37 38 37 37 37 37 37 37 37 38 37 37 37 37 37 37 38 37 37 37 37 37 37 38 38 37 37 37 37 37 39 39 39 39 37 37 37 37 49 37 37 37 37 37 37 37 38 37 37 37 37 37 37 38 37 37 37 37 37 37 37 38 37 37 37 37 37 37 38 37 37 37 37 37 37 37 38 37 37
+cbo.flush+fence          min=3 avg=3 max=30 hits=99/100  (expected: HIT if the fence race exists)
+    rounds: 30 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+cbo.flush+fence+delay    min=29 avg=29 max=31 hits=0/100  (expected: MISS)
+    rounds: 30 29 29 30 29 30 29 29 29 29 29 29 29 29 29 29 29 30 29 30 29 30 30 29 29 29 29 29 29 29 29 29 29 29 29 30 29 30 30 29 29 29 29 29 29 29 29 29 29 29 29 31 31 31 31 29 29 29 29 29 29 29 30 29 29 29 29 30 29 30 29 29 29 29 29 29 29 29 30 29 29 29 29 30 29 30 29 29 29 29 29 29 29 29 31 29 29 29 29 30
+cbo.inval                min=30 avg=36 max=50 hits=0/100  (expected: MISS)
+    rounds: 30 36 36 36 36 36 47 36 36 36 36 36 36 36 37 36 36 36 36 36 36 50 36 36 36 36 36 36 36 37 36 36 36 36 36 36 50 36 36 36 36 36 36 36 37 36 36 36 36 36 36 50 38 38 38 36 36 36 36 37 36 36 36 36 36 36 44 36 36 36 36 36 36 36 37 36 36 36 36 36 36 50 36 36 36 36 36 36 36 37 36 36 36 36 36 36 50 36 36 36
+cbo.inval+fence          min=3 avg=3 max=30 hits=99/100  (expected: HIT if the fence race exists)
+    rounds: 30 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+cbo.inval+fence+delay    min=29 avg=29 max=68 hits=0/100  (expected: MISS)
+    rounds: 68 29 29 30 29 30 29 29 30 29 29 29 29 29 29 29 29 29 29 30 29 30 30 29 30 29 29 29 29 29 29 29 29 29 29 30 29 30 29 29 29 29 29 29 29 29 29 29 30 29 29 31 31 31 31 29 29 29 29 29 29 29 29 30 30 29 29 30 29 30 29 29 29 29 29 29 29 29 29 29 29 29 29 30 29 30 29 29 30 29 29 29 29 29 29 29 29 29 29 30
+cbo.clean                min=5 avg=8 max=9 hits=100/100  (expected: HIT, line kept)
+    rounds: 5 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9
+cbo.clean+fence          min=4 avg=4 max=4 hits=100/100  (expected: HIT, line kept)
+    rounds: 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+Zicbom works if the no-fence and delay cases miss like the 64 KiB sweep.
+--- End of Suite ---

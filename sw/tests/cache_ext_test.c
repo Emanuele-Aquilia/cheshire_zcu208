@@ -78,6 +78,10 @@ void print_result(const char *name, int result) {
 // Probe target in cacheable memory (DRAM for .dram.elf), on its own cache lines
 static volatile uint64_t probe_buf[64] __attribute__((aligned(64)));
 
+// 2x the 32 KiB L1: reading it evicts every line of the probe's set
+#define EVICT_BYTES (64 * 1024)
+static volatile uint64_t evict_buf[EVICT_BYTES / 8] __attribute__((aligned(4096)));
+
 // CBOs take their address in a0 (encodings are for rs1 = a0)
 static inline void cbo_inval(volatile void *p) {
     __asm__ volatile ("mv a0, %0\n .word 0x0005200f" : : "r" (p) : "a0", "memory");
@@ -88,16 +92,16 @@ static inline void cbo_clean(volatile void *p) {
 static inline void cbo_flush(volatile void *p) {
     __asm__ volatile ("mv a0, %0\n .word 0x0025200f" : : "r" (p) : "a0", "memory");
 }
-static inline void prefetch_r(volatile void *p) {
-    __asm__ volatile ("mv a0, %0\n .word 0x00156013" : : "r" (p) : "a0", "memory");
-}
+static inline void fence_rw(void) { __asm__ volatile ("fence rw, rw" ::: "memory"); }
 
-// Cycles taken by a single load. CVA6 executes CSR reads at commit, in order,
-// so the second rdcycle only runs after the load has returned its data.
+// Cycles taken by a single load. No fence inside: on the new core a fence
+// completes before a preceding CBO's invalidation, so a fence here would hide
+// the CBO (Linux cbo_check: cbo.flush + fence -> load = 2 cycles, a hit).
+// Under Linux this timing agreed with a variant that consumes the loaded
+// value before the second rdcycle, so rdcycle does wait for the load.
 static inline uint64_t time_load(volatile uint64_t *p) {
     uint64_t t0, t1, v;
     __asm__ volatile (
-        "fence\n"
         "rdcycle %0\n"
         "ld      %2, 0(%3)\n"
         "rdcycle %1\n"
@@ -107,32 +111,41 @@ static inline uint64_t time_load(volatile uint64_t *p) {
     return t1 - t0;
 }
 
-// Loads faster than this are counted as cache hits (hit ~4 cycles, miss ~29)
+// Loads faster than this are counted as cache hits (hit ~4 cycles, miss ~30)
 #define HIT_THRESHOLD 15
 
 enum {
-    CASE_HIT, CASE_FLUSH, CASE_INVAL, CASE_CLEAN,
-    CASE_FLUSH_DELAY, CASE_INVAL_DELAY, CASE_PREFETCH
+    CASE_HIT, CASE_EVICTED,
+    CASE_FLUSH, CASE_FLUSH_FENCE, CASE_FLUSH_FENCE_DELAY,
+    CASE_INVAL, CASE_INVAL_FENCE, CASE_INVAL_FENCE_DELAY,
+    CASE_CLEAN, CASE_CLEAN_FENCE
 };
 
-// Same busy-wait used by the delayed cases, so they differ only by the CBO
+// Same delay as the Linux cbo_check flush_delay mode (2000 iterations)
 static inline void delay(void) {
-    for (volatile int i = 0; i < 200; i++);
+    for (volatile int i = 0; i < 2000; i++);
+}
+
+static void evict_all(void) {
+    for (int i = 0; i < EVICT_BYTES / 8; i += 2) // one load per 16 B line
+        (void)evict_buf[i];
 }
 
 static uint64_t measure_once(int c, volatile uint64_t *p) {
     (void)*p; // bring the line into the cache
     (void)*p;
     switch (c) {
-        case CASE_FLUSH:       cbo_flush(p); break;
-        case CASE_INVAL:       cbo_inval(p); break;
-        case CASE_CLEAN:       cbo_clean(p); break;
-        case CASE_FLUSH_DELAY: cbo_flush(p); delay(); break;
-        case CASE_INVAL_DELAY: cbo_inval(p); delay(); break;
-        case CASE_PREFETCH:    cbo_flush(p); prefetch_r(p); delay(); break;
+        case CASE_EVICTED:           evict_all(); break;
+        case CASE_FLUSH:             cbo_flush(p); break;
+        case CASE_FLUSH_FENCE:       cbo_flush(p); fence_rw(); break;
+        case CASE_FLUSH_FENCE_DELAY: cbo_flush(p); fence_rw(); delay(); break;
+        case CASE_INVAL:             cbo_inval(p); break;
+        case CASE_INVAL_FENCE:       cbo_inval(p); fence_rw(); break;
+        case CASE_INVAL_FENCE_DELAY: cbo_inval(p); fence_rw(); delay(); break;
+        case CASE_CLEAN:             cbo_clean(p); break;
+        case CASE_CLEAN_FENCE:       cbo_clean(p); fence_rw(); break;
         default: break;
     }
-    __asm__ volatile ("fence" ::: "memory");
     return time_load(p);
 }
 
@@ -176,15 +189,20 @@ static void run_cbo_timing(void) {
     print_str(" rounds) ---\r\nprobe address: ");
     uart_write_hex(&__base_uart, (uint64_t)&probe_buf[0]);
 
-    run_timing_case(CASE_HIT,      "warm load          ", "HIT, baseline");
-    run_timing_case(CASE_FLUSH,    "after cbo.flush    ", "MISS");
-    run_timing_case(CASE_INVAL,    "after cbo.inval    ", "MISS");
-    run_timing_case(CASE_CLEAN,    "after cbo.clean    ", "HIT, line kept");
-    run_timing_case(CASE_FLUSH_DELAY, "cbo.flush + delay  ", "MISS");
-    run_timing_case(CASE_INVAL_DELAY, "cbo.inval + delay  ", "MISS");
-    run_timing_case(CASE_PREFETCH, "flush + prefetch.r ", "MISS, prefetch.r is a no-op here");
+    for (int i = 0; i < EVICT_BYTES / 8; i++) evict_buf[i] = i; // map + warm the sweep buffer
 
-    print_str("Zicbom works if flush/inval are clearly slower than the warm load.\r\n");
+    run_timing_case(CASE_HIT,               "warm load               ", "HIT, baseline");
+    run_timing_case(CASE_EVICTED,           "after 64 KiB sweep      ", "MISS, reference");
+    run_timing_case(CASE_FLUSH,             "cbo.flush               ", "MISS");
+    run_timing_case(CASE_FLUSH_FENCE,       "cbo.flush+fence         ", "HIT if the fence race exists");
+    run_timing_case(CASE_FLUSH_FENCE_DELAY, "cbo.flush+fence+delay   ", "MISS");
+    run_timing_case(CASE_INVAL,             "cbo.inval               ", "MISS");
+    run_timing_case(CASE_INVAL_FENCE,       "cbo.inval+fence         ", "HIT if the fence race exists");
+    run_timing_case(CASE_INVAL_FENCE_DELAY, "cbo.inval+fence+delay   ", "MISS");
+    run_timing_case(CASE_CLEAN,             "cbo.clean               ", "HIT, line kept");
+    run_timing_case(CASE_CLEAN_FENCE,       "cbo.clean+fence         ", "HIT, line kept");
+
+    print_str("Zicbom works if the no-fence and delay cases miss like the 64 KiB sweep.\r\n");
 }
 
 int main(void) {

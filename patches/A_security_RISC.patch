@@ -1,3 +1,397 @@
+diff --git a/evict_reload_histogram/hist.c b/evict_reload_histogram/hist.c
+index 5532a62..866219a 100644
+--- a/evict_reload_histogram/hist.c
++++ b/evict_reload_histogram/hist.c
+@@ -1,18 +1,29 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 150
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+ char __attribute__((aligned(4096))) buffer[4 * 1024 * 1024];
+ 
+-#ifdef C906
++#if defined(CVA6)
++static inline void evict(void *addr) {
++  size_t pset = (((size_t)addr) >> 4) & 255;
++  int pn = (((size_t)addr) >> 4) & 256;
++  int bufpn = (((size_t)buffer) >> 4) & 256;
++  int i = 1;
++  int j = (pn & 256 == bufpn) ? 0 : 1;
++  REP64(maccess(buffer + i++ * 2 * 4096 + j * 4096 + (pset << 4));)
++}
++
++#elif defined(C906)
+ static inline void evict(void *addr) {
+   size_t pset = (((size_t)addr) >> 6) & 63;
+   int pn = (((size_t)addr) >> 6) & 64;
+@@ -52,8 +63,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -62,15 +72,18 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     evict(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -82,8 +95,8 @@ int main(int argc, char *argv[]) {
+   memset(address, 1, 4096);
+   memset(buffer, 2, sizeof(buffer));
+ 
+-  measure_hits(address, hit_histogram, MEASUREMENTS);
+-  measure_misses(address, miss_histogram, MEASUREMENTS);
++  measure_hits(address, hit_histogram, measurements);
++  measure_misses(address, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -97,6 +110,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
+diff --git a/fence-flush/hist.c b/fence-flush/hist.c
+index 2a63cac..74cd792 100644
+--- a/fence-flush/hist.c
++++ b/fence-flush/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 200
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -28,8 +29,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -38,14 +38,17 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     fencei(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -56,8 +59,8 @@ int main(int argc, char *argv[]) {
+ 
+   victim();
+ 
+-  measure_hits(victim, hit_histogram, MEASUREMENTS);
+-  measure_misses(victim, miss_histogram, MEASUREMENTS);
++  measure_hits(victim, hit_histogram, measurements);
++  measure_misses(victim, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -71,6 +74,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+   return 0;
+ }
+diff --git a/flush_flush_histogram/hist.c b/flush_flush_histogram/hist.c
+index c8d56af..0a45052 100644
+--- a/flush_flush_histogram/hist.c
++++ b/flush_flush_histogram/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+-#define HISTOGRAM_ENTRIES 350
++#define HISTOGRAM_ENTRIES 3000
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -22,8 +23,7 @@ void measure_hits(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     *(volatile char *)address = i;
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -32,27 +32,30 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     maccess(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+     return -1;
+   }
+ 
+-  fprintf(logfile, "Time,Miss,Hit\n");
++  fprintf(logfile, "Time,Hit,Miss\n");
+ 
+   memset(address, 1, 4096);
+ 
+-  measure_hits(address, hit_histogram, MEASUREMENTS);
+-  measure_misses(address, miss_histogram, MEASUREMENTS);
++  measure_hits(address, hit_histogram, measurements);
++  measure_misses(address, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -66,6 +69,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
+diff --git a/flush_reload_histogram/hist.c b/flush_reload_histogram/hist.c
+index cd17f32..8c53962 100644
+--- a/flush_reload_histogram/hist.c
++++ b/flush_reload_histogram/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 200
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -21,8 +22,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -31,15 +31,18 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     flush(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -50,8 +53,8 @@ int main(int argc, char *argv[]) {
+ 
+   memset(address, 1, 4096);
+ 
+-  measure_hits(address, hit_histogram, MEASUREMENTS);
+-  measure_misses(address, miss_histogram, MEASUREMENTS);
++  measure_hits(address, hit_histogram, measurements);
++  measure_misses(address, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -65,6 +68,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
+diff --git a/iflush_reload_histogram/hist.c b/iflush_reload_histogram/hist.c
+index a0287b4..5badcf2 100644
+--- a/iflush_reload_histogram/hist.c
++++ b/iflush_reload_histogram/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 200
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -28,8 +29,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -38,14 +38,17 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     iflush(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -56,8 +59,8 @@ int main(int argc, char *argv[]) {
+ 
+   victim();
+ 
+-  measure_hits(victim, hit_histogram, MEASUREMENTS);
+-  measure_misses(victim, miss_histogram, MEASUREMENTS);
++  measure_hits(victim, hit_histogram, measurements);
++  measure_misses(victim, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -71,6 +74,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
+diff --git a/mbedtls-key-leak/attack_offsets.h b/mbedtls-key-leak/attack_offsets.h
+new file mode 100644
+index 0000000..2009226
+--- /dev/null
++++ b/mbedtls-key-leak/attack_offsets.h
+@@ -0,0 +1,8 @@
++// generated automatically by cross-compiler build pipeline
++#ifndef ATTACK_OFFSETS_H
++#define ATTACK_OFFSETS_H
++
++#define MPI_EXP_MOD_OFFSET 0x1d000
++#define ONE_OFFSET 0x1d7b6
++
++#endif /* !ATTACK_OFFSETS_H */
 diff --git a/mbedtls-key-leak/get_offsets.py b/mbedtls-key-leak/get_offsets.py
 index 3dc2e26..02f7e69 100755
 --- a/mbedtls-key-leak/get_offsets.py
@@ -93,11 +487,120 @@ index 3dc2e26..02f7e69 100755
  
  if __name__ == "__main__":
      main()
+diff --git a/prime_probe_histogram/hist.c b/prime_probe_histogram/hist.c
+index 0d4f46f..3f3ba41 100644
+--- a/prime_probe_histogram/hist.c
++++ b/prime_probe_histogram/hist.c
+@@ -1,12 +1,13 @@
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include "../rlibsc.h" 
+ 
+ #define HISTOGRAM_ENTRIES 1500
+ #define HISTOGRAM_SCALE 10
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -54,8 +55,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -64,15 +64,18 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     maccess(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -84,8 +87,8 @@ int main(int argc, char *argv[]) {
+   memset(address, 1, 4096);
+   memset(buffer, 2, sizeof(buffer));
+ 
+-  measure_hits(address, hit_histogram, MEASUREMENTS);
+-  measure_misses(address, miss_histogram, MEASUREMENTS);
++  measure_hits(address, hit_histogram, measurements);
++  measure_misses(address, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -99,6 +102,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
 diff --git a/rlibsc.h b/rlibsc.h
-index 32f2585..985fab9 100644
+index 32f2585..c801145 100644
 --- a/rlibsc.h
 +++ b/rlibsc.h
-@@ -124,4 +124,12 @@ static inline void iflush(void* addr) {
+@@ -14,6 +14,7 @@
+ #define REP10(x) REP5(x) REP5(x)
+ #define REP16(x) REP8(x) REP8(x)
+ #define REP20(x) REP10(x) REP10(x)
++#define REP32(x) REP16(x) REP16(x)
+ #define REP100(x)                                                              \
+   REP10(x)                                                                     \
+   REP10(x)                                                                     \
+@@ -119,9 +120,41 @@ static inline void iflush(void* addr) {
+ }
+ 
+ 
++// ---------------------------------------------
++// Zicbom implementation (CVA6 with HPDcache)   +
++// ---------------------------------------------
++// cbo.flush writes back and invalidates the single line holding addr. User
++// mode may run it because CVA6 resets menvcfg/senvcfg to CBIE_INVAL/CBCFE=1
++// and neither OpenSBI v0.9 nor Linux 5.10 touches them. No fence after it:
++// on this core a fence completes before the CBO's invalidation, so a load
++// right after cbo.flush + fence still hits (cbo_check: 2 cycles). Without the
++// fence the next load to the line waits for the pending CBO and misses
++// (cbo_check flush_nofence: 36 cycles, 100% misses).
++// Encoded with .insn because Binutils 2.36 doesn't know Zicbom.
++#elif defined(ZICBOM)
++
++static inline void flush(void *addr) {
++  asm volatile(".insn i 0x0F, 2, x0, 2(%0)\n" // cbo.flush 0(addr)
++               :
++               : "r"(addr)
++               : "memory");
++}
++
++static inline void iflush(void *addr) {
++  asm volatile("fence.i" ::: "memory");
++}
++
+ // -----------------------------
+ // U74 specific implementaions +
  // -----------------------------
  #elif defined(U74)
  
@@ -111,6 +614,78 @@ index 32f2585..985fab9 100644
 +
  #endif
 \ No newline at end of file
+diff --git a/spectre-v1/hist.c b/spectre-v1/hist.c
+index 1213c5e..43042de 100644
+--- a/spectre-v1/hist.c
++++ b/spectre-v1/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 200
+ #define HISTOGRAM_SCALE 3
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -35,8 +36,7 @@ void measure_hits(void *address, size_t *histogram,
+       a++;
+     }
+     size_t hit = is_spec * measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+   printf("Arch. access: %d\n", a);
+ }
+@@ -46,15 +46,18 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     fencei();
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
++
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -65,8 +68,8 @@ int main(int argc, char *argv[]) {
+ 
+   memset(address, 1, 4096);
+ 
+-  measure_hits(victim, hit_histogram, MEASUREMENTS);
+-  measure_misses(victim, miss_histogram, MEASUREMENTS);
++  measure_hits(victim, hit_histogram, measurements);
++  measure_misses(victim, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -80,6 +83,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
++
+   fclose(logfile);
+ 
+   return 0;
 diff --git a/timer-evaluation/Makefile b/timer-evaluation/Makefile
 index 5b9e468..239a145 100644
 --- a/timer-evaluation/Makefile
@@ -202,17 +777,75 @@ index 3678ece..8335be5 100644
        hist[val % div]++;
      }
  
-diff --git a/mbedtls-key-leak/attack_offsets.h b/mbedtls-key-leak/attack_offsets.h
-new file mode 100644
-index 0000000..2009226
---- /dev/null
-+++ b/mbedtls-key-leak/attack_offsets.h
-@@ -0,0 +1,8 @@
-+// generated automatically by cross-compiler build pipeline
-+#ifndef ATTACK_OFFSETS_H
-+#define ATTACK_OFFSETS_H
+diff --git a/tlb_evict_histogram/hist.c b/tlb_evict_histogram/hist.c
+index e6047a2..37401e2 100644
+--- a/tlb_evict_histogram/hist.c
++++ b/tlb_evict_histogram/hist.c
+@@ -1,12 +1,13 @@
+ #include "../rlibsc.h"
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define HISTOGRAM_ENTRIES 150
+ #define HISTOGRAM_SCALE 1
+-#define MEASUREMENTS 1000
++#define DEFAULT_MEASUREMENTS 1000
+ 
+ #define LOGFILE "histogram.csv"
+ 
+@@ -28,8 +29,7 @@ void measure_hits(void *address, size_t *histogram,
+                   size_t number_of_measurements) {
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     size_t hit = measure_access_time(address);
+-    if (hit < HISTOGRAM_ENTRIES)
+-      histogram[hit]++;
++    histogram[hit < HISTOGRAM_ENTRIES ? hit : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+@@ -38,15 +38,18 @@ void measure_misses(void *address, size_t *histogram,
+   for (size_t i = 0; i < number_of_measurements; i++) {
+     evict_tlb(address);
+     size_t miss = measure_access_time(address);
+-    if (miss < HISTOGRAM_ENTRIES)
+-      histogram[miss]++;
++    histogram[miss < HISTOGRAM_ENTRIES ? miss : HISTOGRAM_ENTRIES]++;
+   }
+ }
+ 
+-size_t hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES];
++size_t hit_histogram[HISTOGRAM_ENTRIES + 1], miss_histogram[HISTOGRAM_ENTRIES + 1];
+ char __attribute__((aligned(4096))) address[4096];
+ 
+ int main(int argc, char *argv[]) {
++  size_t measurements =
++      argc > 1 ? strtoul(argv[1], NULL, 0) : DEFAULT_MEASUREMENTS;
++  fprintf(stdout, "measurements: %zu\n", measurements);
 +
-+#define MPI_EXP_MOD_OFFSET 0x1d000
-+#define ONE_OFFSET 0x1d7b6
+   FILE *logfile = fopen(LOGFILE, "w+");
+   if (logfile == NULL) {
+     fprintf(stderr, "Error: Could not open logfile: %s\n", LOGFILE);
+@@ -58,8 +61,8 @@ int main(int argc, char *argv[]) {
+   memset(address, 1, 4096);
+   memset(buffer, 2, sizeof(buffer));
+ 
+-  measure_hits(address, hit_histogram, MEASUREMENTS);
+-  measure_misses(address, miss_histogram, MEASUREMENTS);
++  measure_hits(address, hit_histogram, measurements);
++  measure_misses(address, miss_histogram, measurements);
+ 
+   for (size_t i = 0; i < HISTOGRAM_ENTRIES; i += HISTOGRAM_SCALE) {
+     size_t hit = 0, miss = 0;
+@@ -73,6 +76,9 @@ int main(int argc, char *argv[]) {
+     }
+   }
+ 
++  fprintf(stdout, "  >=%d: %10zu %10zu\n", HISTOGRAM_ENTRIES,
++          hit_histogram[HISTOGRAM_ENTRIES], miss_histogram[HISTOGRAM_ENTRIES]);
 +
-+#endif /* !ATTACK_OFFSETS_H */
+   fclose(logfile);
+ 
+   return 0;
